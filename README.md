@@ -21,10 +21,15 @@ Supabase só conta escrita real.
 
 ## Incluir um projeto
 
+O caminho curto: abrir o Claude Code na pasta do projeto e colar o texto de
+[PROMPT.md](PROMPT.md). À mão, são estes passos:
+
 1. No banco do projeto, aplicar a migration com a tabela e a função (SQL abaixo).
 2. Neste repo, criar dois secrets, trocando `NOME` por um apelido em maiúsculas:
    `SUPABASE_URL_NOME` e `SUPABASE_ANON_KEY_NOME` (chave anon/publishable —
-   nunca a `service_role`).
+   nunca a `service_role`). O script faz isso lendo o arquivo de ambiente do
+   projeto, sem mostrar os valores:
+   `./cadastrar-projeto.sh NOME "/caminho/da/pasta/do/projeto"`
 3. Acrescentar `NOME` na lista `projeto` de `.github/workflows/keepalive.yml`.
 4. Disparar o workflow à mão e conferir as 3 linhas `✓ NOME #N HTTP 200`.
 5. Apagar o workflow de keep-alive antigo do repositório do projeto, se houver.
