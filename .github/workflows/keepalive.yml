@@ -1,0 +1,106 @@
+name: Supabase Keep-Alive
+
+# Anti-pausa dos projetos Supabase no plano Free, num lugar só.
+#
+# Por que este repo é PÚBLICO: Actions em repo público não consome a cota de
+# minutos da conta. Quando o keep-alive morava em cada repo privado, a cota
+# acabava no fim do mês e todos paravam juntos por dias.
+#
+# Por que ESCRITA e por que 3 vezes: o Supabase só conta atividade real de
+# banco, e uma gravação por dia não segurou a pausa (dezembro/2026).
+#
+# Para incluir um projeto: 1 linha na lista `projeto` abaixo + 2 secrets
+# (SUPABASE_URL_<NOME> e SUPABASE_ANON_KEY_<NOME>). Ver README.
+
+on:
+  schedule:
+    - cron: '23 */2 * * *'   # a cada 2h, minuto quebrado (menos fila no agendador)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    name: ping ${{ matrix.projeto }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false        # um projeto pausado não pode impedir o ping dos outros
+      matrix:
+        projeto:
+          - HUBAPPS
+          - GESTAOFINANCEIRA
+          - VIABILIDADE
+          - PLANEJAMENTO
+          - RESULTADOS_ORKA
+    steps:
+      - name: Ping (3 gravações via RPC)
+        env:
+          PROJETO: ${{ matrix.projeto }}
+          SUPABASE_URL: ${{ secrets[format('SUPABASE_URL_{0}', matrix.projeto)] }}
+          SUPABASE_ANON_KEY: ${{ secrets[format('SUPABASE_ANON_KEY_{0}', matrix.projeto)] }}
+        run: |
+          set -uo pipefail
+          if [ -z "${SUPABASE_URL:-}" ] || [ -z "${SUPABASE_ANON_KEY:-}" ]; then
+            echo "::error::$PROJETO: faltam os secrets SUPABASE_URL_$PROJETO e/ou SUPABASE_ANON_KEY_$PROJETO neste repo."
+            exit 1
+          fi
+          BASE="${SUPABASE_URL%/}"
+          for i in 1 2 3; do
+            code=$(curl -sS -o /tmp/body -w "%{http_code}" \
+              --connect-timeout 15 --max-time 30 -X POST \
+              -H "apikey: $SUPABASE_ANON_KEY" \
+              -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+              -H "Content-Type: application/json" -d '{}' \
+              "$BASE/rest/v1/rpc/keepalive_ping") && rc=0 || rc=$?
+            # `&& rc=0 || rc=$?`: o shell do Actions roda com -e; sem isso o passo
+            # morreria aqui com "exit code 6" e sem explicar o motivo.
+            if [ "$rc" -ne 0 ]; then
+              case "$rc" in
+                6) motivo="o endereço do projeto não existe mais: banco PAUSADO (restaurar no painel do Supabase) ou URL errada no secret" ;;
+                28) motivo="o projeto não respondeu em 30s" ;;
+                *) motivo="falha de rede" ;;
+              esac
+              echo "::error::$PROJETO: curl falhou (código $rc) — $motivo."
+              exit 1
+            fi
+            if [ "$code" != "200" ]; then
+              case "$code" in
+                540) motivo="banco PAUSADO — restaurar no painel do Supabase" ;;
+                401|403) motivo="chave anon errada ou sem permissão de executar keepalive_ping" ;;
+                404) motivo="a função keepalive_ping não existe nesse banco (migration não aplicada)" ;;
+                *) motivo="resposta inesperada" ;;
+              esac
+              echo "::error::$PROJETO: esperava HTTP 200, veio $code — $motivo. $(head -c 200 /tmp/body)"
+              exit 1
+            fi
+            echo "✓ $PROJETO #$i HTTP 200 → $(cat /tmp/body)"
+            # `if`, não `[ ] && sleep`: na última volta o && devolveria 1 e o passo ficaria vermelho
+            if [ "$i" -lt 3 ]; then sleep 10; fi
+          done
+
+  # O GitHub desliga workflows agendados após 60 dias sem commit no repo.
+  # Job separado (e não dentro da matriz) para não haver dois pushes ao mesmo tempo.
+  manter-cron-vivo:
+    name: evita auto-disable do cron
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          set -euo pipefail
+          days=$(( ( $(date +%s) - $(git log -1 --format=%ct) ) / 86400 ))
+          echo "Último commit há ${days} dia(s)."
+          if [ "$days" -ge 45 ]; then
+            git config user.name  "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "chore: mantém o cron vivo"
+            git push
+          fi
